@@ -184,6 +184,22 @@ paths:
           description: Streams progress lines while it works
         '403':
           description: Wrong or missing key
+  /api/automation:
+    post:
+      summary: "Scheduled work: proof re-sync, daily snapshots, job boards (the database scheduler only; needs the x-worker-key secret)"
+      parameters:
+        - name: x-worker-key
+          in: header
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: 'Streams "working", then a JSON line with how many boards, syncs, failed syncs and snapshots it did'
+        '403':
+          description: Wrong or missing key
+        '405':
+          description: Not a POST
   /api/openings:
     get:
       summary: Open roles at a company, or an off-campus search (signed in)

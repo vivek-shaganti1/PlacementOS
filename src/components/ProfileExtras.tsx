@@ -462,7 +462,7 @@ export function Credentials({ p }: { p: Profile }) {
               <span className="font-semibold text-ink">{c.kind === 'gate' ? c.title : `NPTEL · ${c.title || c.ref}`}</span>
               <span className="text-ink-mute">{c.kind === 'gate' ? `Score ${c.score}${c.data.air ? ` · AIR ${c.data.air}` : ''}` : `${c.skill} · ${String(c.data.discipline ?? '')}`}</span>
               <span className={`rounded-full border px-2 py-0.5 text-[10.5px] font-medium ${statusChip[c.status]}`}>
-                {c.status === 'verified' ? 'Confirmed by placement cell' : c.status === 'pending' ? 'Awaiting placement cell' : 'Rejected'}
+                {c.status === 'verified' ? (c.verified_by === 'platform' ? 'Confirmed: NPTEL shows your name' : 'Confirmed by placement cell') : c.status === 'pending' ? 'Awaiting placement cell' : 'Rejected'}
               </span>
               <button onClick={() => remove(c.id)} className="ml-auto text-[11px] text-ink-faint hover:text-[#b42318]">Remove</button>
             </div>

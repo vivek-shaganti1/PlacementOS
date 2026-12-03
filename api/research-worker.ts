@@ -10,8 +10,8 @@ import { companyCatalog } from '../src/data/companies'
 import { categoryLabel, requirementsFor } from '../src/lib/eligibility'
 import { ROLES, TRACK_BY_ID } from '../src/lib/branches'
 import type { Category } from '../src/data/types'
-import { env, groq, log, STYLE_RULES } from './_lib'
-import { adzunaHiring, boardFromLink, checkFinding, isHiringPlatform, companiesInIndustry, db, readPage, safeUrl, searchConfigured, siteOf, sourceKind, webSearch, websiteFor, type Page } from './_research'
+import { env, groq, log, sameKey, STYLE_RULES } from './_lib'
+import { adzunaHiring, autoApprove, boardFromLink, checkFinding, isHiringPlatform, companiesInIndustry, db, readPage, safeUrl, searchConfigured, siteOf, sourceKind, webSearch, websiteFor, type Page } from './_research'
 
 export const config = { runtime: 'edge' }
 
@@ -26,12 +26,6 @@ type Finding = { company: string; kind: string; field?: string; value: string; q
 
 const json = (path: string, body: unknown, method = 'POST', prefer = 'return=minimal') => db(path, { method, body: JSON.stringify(body), headers: { prefer } })
 const update = (id: string, patch: Record<string, unknown>) => json(`research_requests?id=eq.${id}`, { ...patch, updated_at: new Date().toISOString() }, 'PATCH')
-const sameKey = (a: string, b: string) => {
-  if (!a || a.length !== b.length) return false
-  let d = 0
-  for (let i = 0; i < a.length; i++) d |= a.charCodeAt(i) ^ b.charCodeAt(i)
-  return d === 0
-}
 
 /* ---------------------------------------------------------------- 1. understanding */
 
@@ -342,7 +336,12 @@ async function advance(r: Job, robots: Map<string, string>): Promise<'more' | 'd
   const next = all.find((c) => c.state === 'pending')
   if (next) {
     const { findings, note } = await read(r, next, robots, r.plan)
-    if (findings.length) await json('research_findings', findings.map((f) => ({ ...f, request_id: r.id })))
+    // Strong findings are approved here (and logged in the audit log by the database); the rest wait for a reviewer.
+    if (findings.length)
+      await json('research_findings', findings.map((f) => {
+        const auto = autoApprove(f)
+        return { ...f, request_id: r.id, ...(auto ? { review: 'approved', auto_approved: true, reviewed_at: new Date().toISOString() } : {}) }
+      }))
     await json(`research_companies?id=eq.${next.id}`, { state: findings.length ? 'read' : 'skipped', note: note.slice(0, 300) }, 'PATCH')
     const done = all.filter((c) => c.state !== 'pending').length + 1
     await update(r.id, { progress: Math.min(95, 25 + Math.round((70 * done) / all.length)), message: `Read ${done} of ${all.length}: ${next.name}.` })

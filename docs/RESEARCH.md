@@ -15,7 +15,7 @@ a fact **Verified by PlacementIQ** and visible to every signed-in user.
 | Reading | Per company: its public job board, its careers page, the best campus or graduate page, and official pages a web search finds on its own site | `public.research_sources` (what was read) |
 | Checking | The AI proposes facts with quotes; each is kept only if the quote is on the page word for word and holds every number in the fact | `checkFinding` in `api/_research.ts` |
 | Done | The student is notified; facts show as Not verified yet | `public.research_findings` |
-| Review | A platform admin approves or rejects each fact; the database records who and when and writes the audit log | Research review page |
+| Review | A fact quoted from the company's own website (word for word, every number matched, at least 20 characters) is approved by the worker and labelled "Checked automatically". Job-board, Adzuna and short facts wait for a platform admin, who can also reject an automatic approval. Both kinds are in the audit log | Research review page |
 
 The database's scheduler (`pg_cron` + `pg_net`) wakes the worker every minute while requests are waiting. One run works for
 up to about 90 seconds, so most requests finish within 2 to 5 minutes.

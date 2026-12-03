@@ -9,7 +9,7 @@ import { supabase } from '../lib/supabase'
 
 type Req = { id: string; query: string; status: 'queued' | 'working' | 'done' | 'failed'; stage: string; progress: number; message: string; created_at: string; finished_at: string | null }
 type Co = { id: string; name: string; website: string; found_via: string; state: string; note: string }
-type Finding = { id: string; company: string; kind: string; field: string; value: string; quote: string; source_url: string; source_kind: string; fetched_at: string; review: 'pending' | 'approved' | 'rejected'; reviewed_at: string | null }
+type Finding = { id: string; company: string; kind: string; field: string; value: string; quote: string; source_url: string; source_kind: string; fetched_at: string; review: 'pending' | 'approved' | 'rejected'; reviewed_at: string | null; auto_approved?: boolean }
 
 const STAGES = [['understanding', 'Understanding the request'], ['finding', 'Finding companies'], ['reading', 'Reading official pages'], ['done', 'Done']] as const
 const KIND: Record<string, string> = { eligibility: 'Eligibility', role: 'Roles', process: 'Selection process', salary: 'Pay', about: 'About', careers: 'How to apply', location: 'Locations' }
@@ -20,6 +20,8 @@ const examples = ['Semiconductor companies hiring ECE freshers in Bengaluru', 'Z
 const when = (s: string) => new Date(s).toLocaleString('en-IN', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })
 
 function Label({ f }: { f: Finding }) {
+  if (f.review === 'approved' && f.auto_approved)
+    return <span className="rounded-full bg-[#ecfdf3] px-2 py-0.5 text-[11px] font-semibold text-[#067647]">Checked automatically: quoted word for word from the company's own site</span>
   if (f.review === 'approved')
     return <span className="rounded-full bg-[#ecfdf3] px-2 py-0.5 text-[11px] font-semibold text-[#067647]">Verified by PlacementIQ{f.reviewed_at ? ` on ${new Date(f.reviewed_at).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' })}` : ''}</span>
   if (f.review === 'rejected') return <span className="rounded-full bg-[#fef3f2] px-2 py-0.5 text-[11px] font-semibold text-[#b42318]">Rejected on review</span>
@@ -49,7 +51,7 @@ export default function Research() {
   const loadResult = useCallback(async (id: string) => {
     const [c, f] = await Promise.all([
       supabase.from('research_companies').select('id,name,website,found_via,state,note').eq('request_id', id).order('created_at'),
-      supabase.from('research_findings').select('id,company,kind,field,value,quote,source_url,source_kind,fetched_at,review,reviewed_at').eq('request_id', id).neq('review', 'rejected').order('created_at'),
+      supabase.from('research_findings').select('id,company,kind,field,value,quote,source_url,source_kind,fetched_at,review,reviewed_at,auto_approved').eq('request_id', id).neq('review', 'rejected').order('created_at'),
     ])
     setCompanies((c.data ?? []) as Co[])
     setFindings((f.data ?? []) as Finding[])

@@ -1,8 +1,8 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Card, Page } from '../components/Page'
 import { supabase } from '../lib/supabase'
 
-type Finding = { id: string; request_id: string; company: string; kind: string; field: string; value: string; quote: string; source_url: string; source_kind: string; fetched_at: string; review: 'pending' | 'approved' | 'rejected' }
+type Finding = { id: string; request_id: string; company: string; kind: string; field: string; value: string; quote: string; source_url: string; source_kind: string; fetched_at: string; review: 'pending' | 'approved' | 'rejected'; auto_approved: boolean }
 const KIND: Record<string, string> = { eligibility: 'Eligibility', role: 'Role', process: 'Selection process', salary: 'Pay', about: 'About', careers: 'How to apply', location: 'Location' }
 
 /**
@@ -13,8 +13,14 @@ export default function SuperResearch() {
   const [show, setShow] = useState<'pending' | 'approved' | 'rejected'>('pending')
   const [rows, setRows] = useState<Finding[] | null>(null)
   const [error, setError] = useState<string | null>(null)
+  // Each tab's list replaces the last one only if that tab is still shown, so a slow answer for the previous tab never
+  // appears under this tab's buttons.
+  const asked = useRef(show)
   const load = useCallback(async () => {
-    const { data, error: e } = await supabase.from('research_findings').select('id,request_id,company,kind,field,value,quote,source_url,source_kind,fetched_at,review').eq('review', show).order('created_at', { ascending: false }).limit(200)
+    asked.current = show
+    setRows(null)
+    const { data, error: e } = await supabase.from('research_findings').select('id,request_id,company,kind,field,value,quote,source_url,source_kind,fetched_at,review,auto_approved').eq('review', show).order('created_at', { ascending: false }).limit(200)
+    if (asked.current !== show) return
     if (e) setError(e.message)
     setRows((data ?? []) as Finding[])
   }, [show])
@@ -48,7 +54,7 @@ export default function SuperResearch() {
               {list.map((f) => (
                 <li key={f.id} className="flex flex-wrap items-start gap-3 py-3">
                   <div className="min-w-0 flex-1">
-                    <p className="text-[13px]"><span className="text-[11px] font-semibold uppercase tracking-[0.06em] text-ink-mute">{KIND[f.kind] ?? f.kind}{f.field ? ` · ${f.field}` : ''}</span> <b className="text-ink">{f.value}</b></p>
+                    <p className="text-[13px]"><span className="text-[11px] font-semibold uppercase tracking-[0.06em] text-ink-mute">{KIND[f.kind] ?? f.kind}{f.field ? ` · ${f.field}` : ''}</span> <b className="text-ink">{f.value}</b>{f.auto_approved && f.review === 'approved' && <span className="ml-2 rounded-full bg-[#ecfdf3] px-2 py-0.5 text-[10.5px] font-semibold text-[#067647]">Approved automatically</span>}</p>
                     <blockquote className="mt-1 border-l-2 border-line pl-3 text-[12.5px] italic text-ink-soft">"{f.quote}"</blockquote>
                     <a href={f.source_url} target="_blank" rel="noreferrer noopener" className="mt-1 inline-block max-w-full truncate text-[11.5px] font-medium text-brand-dark underline underline-offset-2">{f.source_url}</a>
                   </div>

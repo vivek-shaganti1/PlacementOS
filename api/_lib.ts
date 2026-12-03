@@ -24,6 +24,14 @@ export const json = (body: unknown, status = 200) =>
 /** Every outbound request gets a deadline so a slow upstream cannot hold a function until the platform kills it. */
 export const timeout = (ms: number) => AbortSignal.timeout(ms)
 
+/** Compares a shared secret in constant time (for the scheduled workers). An empty expected value never matches. */
+export const sameKey = (a: string, b: string) => {
+  if (!a || a.length !== b.length) return false
+  let d = 0
+  for (let i = 0; i < a.length; i++) d |= a.charCodeAt(i) ^ b.charCodeAt(i)
+  return d === 0
+}
+
 export class HttpError extends Error {
   constructor(public status: number, message: string) {
     super(message)

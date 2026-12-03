@@ -1,9 +1,8 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { callApi } from './api'
-import { evaluateAll, readinessOf } from './eligibility'
 import { useAuth } from './auth'
 import { errMsg, supabase, type Profile } from './supabase'
-import { istDay } from './dates'
+import { snapshotRow } from './snapshot'
 
 export type ChatMsg = { role: 'user' | 'bot'; text: string }
 export type Application = { company_id: string; stage: number; created_at: string }
@@ -139,26 +138,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     if (!profile) return
     const t = window.setTimeout(() => {
-      const all = evaluateAll(profile)
-      const count = (b: string) => all.filter((c) => c.bucket === b).length
-      const i = profile.integrations ?? {}
+      // The same row api/automation records for students who do not open the app that day.
       supabase
         .from('progress_snapshots')
-        .upsert(
-          {
-            user_id: uid,
-            day: istDay(),
-            readiness: readinessOf(all),
-            eligible: count('eligible'),
-            nearly: count('nearly'),
-            can_become: count('canBecome'),
-            not_eligible: count('notEligible'),
-            avg_skill: Math.round(profile.skills.reduce((a, s) => a + s.level, 0) / Math.max(1, profile.skills.length)),
-            problems_solved: (i.leetcode?.solved ?? 0) + (i.codeforces?.solved ?? 0) + (i.codechef?.solved ?? 0),
-            resume_score: profile.resume_analysis?.overall ?? null,
-          },
-          { onConflict: 'user_id,day' },
-        )
+        .upsert(snapshotRow(uid, profile), { onConflict: 'user_id,day' })
         .then(({ error }) => error && console.warn('snapshot', error.message))
     }, 1500)
     return () => window.clearTimeout(t)

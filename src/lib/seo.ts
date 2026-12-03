@@ -55,10 +55,13 @@ const APP: Record<string, string> = {
   '/admin/roster': 'Roster',
   '/admin/jobs': 'Job postings',
   '/admin/team': 'Admins & recruiters',
+  '/admin/activity': 'Activity log',
   '/super/orgs': 'Organizations',
   '/super/admins': 'Platform admins',
   '/super/certifications': 'Certification catalog',
   '/super/research': 'Research review',
+  '/super/companies': 'Companies',
+  '/super/enquiries': 'Enquiries',
   '/recruiter': 'My drives',
 }
 

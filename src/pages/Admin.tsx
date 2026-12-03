@@ -205,7 +205,7 @@ function EvidencePanel({ p }: { p: StudentRow['profile'] }) {
             <div key={c.id} className="flex flex-wrap items-center gap-x-3 gap-y-1 px-3 py-2 text-[12px]">
               <span className="font-semibold text-ink">{c.kind === 'gate' ? c.title : `NPTEL · ${c.title || c.ref}`}</span>
               <span className="text-ink-mute">{c.kind === 'gate' ? `Score ${c.score}${c.data.air ? ` · AIR ${c.data.air}` : ''} · reg. ${c.ref}` : c.skill}</span>
-              <span className="text-[11px] font-medium text-ink-faint">{c.status === 'verified' ? 'Confirmed' : c.status === 'pending' ? (c.kind === 'nptel' ? 'Found on nptel.ac.in, not yet confirmed' : 'Pending') : c.status}</span>
+              <span className="text-[11px] font-medium text-ink-faint">{c.status === 'verified' ? (c.verified_by === 'platform' ? 'Confirmed automatically: NPTEL shows the roster name' : 'Confirmed') : c.status === 'pending' ? (c.kind === 'nptel' ? 'Found on nptel.ac.in, not yet confirmed' : 'Pending') : c.status}</span>
               {c.kind === 'gate' && c.file_path && <button onClick={() => openPdf(c.file_path!)} className="text-brand-dark underline">Open PDF</button>}
               {c.status === 'pending' && (
                 <span className="ml-auto flex gap-2">

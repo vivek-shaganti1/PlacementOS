@@ -42,7 +42,7 @@ export default function SuperCompanies() {
   const [probe, setProbe] = useState<string | null>(null)
 
   const load = useCallback(async () => {
-    const { data, error } = await supabase.from('company_catalog').select('id,name,about,careers_url,ctc_min,ctc_max,ats,ats_board,source_url,last_checked,updated_at')
+    const { data, error } = await supabase.from('company_catalog').select('id,name,about,careers_url,ctc_min,ctc_max,ats,ats_board,source_url,last_checked,updated_at,ats_found_on,ats_checked_at')
     if (error) setError(errMsg(error))
     else setRows(new Map(((data ?? []) as CatalogOverride[]).map((r) => [r.id, r])))
   }, [])
@@ -151,7 +151,7 @@ export default function SuperCompanies() {
                 <li key={c.id}>
                   <button onClick={() => open(c.id)} aria-expanded={isOpen} className="flex w-full items-center gap-3 py-2.5 text-left text-[12.5px] hover:bg-white/50">
                     <span className="min-w-0 flex-1 truncate font-semibold text-ink">{c.name}</span>
-                    {row?.ats && <span className="rounded-md bg-white/80 px-1.5 py-0.5 text-[10.5px] text-ink-soft ring-1 ring-line">Job board</span>}
+                    {row?.ats && <span className="rounded-md bg-white/80 px-1.5 py-0.5 text-[10.5px] text-ink-soft ring-1 ring-line">{row.ats_found_on ? 'Job board, found automatically' : 'Job board'}</span>}
                     {row?.last_checked ? (
                       <span className="rounded-md bg-[#ecfdf3] px-1.5 py-0.5 text-[10.5px] font-semibold text-[#067647]">Checked {row.last_checked}</span>
                     ) : (
