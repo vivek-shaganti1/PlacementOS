@@ -2,7 +2,7 @@
 // POST { platform: 'github' | 'leetcode' | 'codeforces' | 'codechef' | 'credly' | 'huggingface' | 'ctftime', username: string | null }
 // Every platform account must be proven: the response carries a short code, and the account counts once that code appears
 // on the public profile (see PROOF_WHERE). Until then its stats are shown as unproven and never reach rankings.
-// POST { credential: 'nptel', ref, skill }                                   -> checked on nptel.ac.in, then confirmed by the placement cell
+// POST { credential: 'nptel', ref, skill }                                   -> checked on nptel.ac.in; confirmed at once if NPTEL shows the roster name, else by the placement cell
 // POST { credential: 'gate', ref, paper, score, year, name, file_path }       -> pending until the placement cell confirms
 import { FILE_SIGNALS, GATE_PAPERS, IGNORED_PATH, SKILL_BY_NAME, type FileSignal } from '../src/lib/branches'
 import { bearer, deleteRows, env, handle, HttpError, insertVerified, json, loadProfile, rest, rosterName, saveProfile, SUPABASE_KEY, SUPABASE_URL, timeout } from './_lib'
@@ -323,10 +323,79 @@ async function allowConnect(token: string) {
 /** Platforms that also keep a username column on the profile (shown to the placement cell). */
 const PROFILE_COLUMN = new Set(['github', 'leetcode', 'codeforces', 'codechef'])
 
+export type Platform = keyof typeof fetchers
+export const PLATFORMS = Object.keys(fetchers) as Platform[]
+type Fetched = Awaited<ReturnType<(typeof fetchers)[Platform]>>
+
+/** The coding_profiles row for fetched stats. Shared by a student's own sync and the nightly re-sync. */
+export function codingRow(p: Platform, s: Record<string, any>) {
+  return {
+    platform: p,
+    username: s.username,
+    solved: p === 'github' ? s.original_repos : s.solved ?? null,
+    rating: p === 'leetcode' ? s.contest_rating : p === 'github' ? null : s.rating ?? null,
+    max_rating: s.max_rating ?? null,
+    stats: s,
+    synced_at: s.synced_at,
+  }
+}
+
+/** Splits what a fetcher returns into the stats that are stored and the parts that are not. */
+function split(fetched: Fetched) {
+  const { all_repos, top_repos, proof, ...stats } = fetched as Fetched & { all_repos?: unknown[]; top_repos?: unknown[]; proof?: string }
+  void top_repos
+  return { stats: stats as Record<string, any>, repos: (all_repos ?? []) as { name: string }[], proof: String(proof ?? '') }
+}
+
+/** PostgREST filter that keeps these repositories and matches every other one of the student's. */
+const reposGone = (userId: string, repos: { name: string }[]) => {
+  const keep = repos.map((r) => `"${String(r.name).replace(/["\\]/g, '')}"`).join(',')
+  return `user_id=eq.${userId}${keep ? `&name=not.in.(${encodeURIComponent(keep)})` : ''}`
+}
+
+/**
+ * Re-fetches an account the student already proved, for the nightly re-sync (api/automation). Ownership carries over
+ * only while the handle is unchanged; a renamed or vanished account is left as it was, never wiped. `write` runs with the
+ * server's key, so this is only ever called by the scheduled worker.
+ */
+export async function refreshProven(
+  p: Platform,
+  userId: string,
+  last: { username: string; stats: Record<string, any> | null },
+  write: (path: string, init: RequestInit) => Promise<unknown>,
+): Promise<'synced' | 'renamed'> {
+  const handleName = last.username
+  const fetched = p === 'credly' ? await credly(handleName, await rosterName(userId)) : await fetchers[p](handleName)
+  const { stats: s, repos } = split(fetched)
+  if (String(s.username ?? '').toLowerCase() !== handleName.toLowerCase() && p !== 'ctftime') return 'renamed'
+  s.ownership = { proven: true, at: last.stats?.ownership?.at ?? now() }
+  const upsert = (table: string, rows: unknown, on: string) =>
+    write(`${table}?on_conflict=${on}`, { method: 'POST', body: JSON.stringify(rows), headers: { prefer: 'return=minimal,resolution=merge-duplicates' } })
+  await upsert('coding_profiles', { ...codingRow(p, s), user_id: userId, refresh_failed_at: null }, 'user_id,platform')
+  if (p === 'github' && repos.length) {
+    await upsert('github_repos', repos.map((r) => ({ ...r, user_id: userId })), 'user_id,name')
+    await write(`github_repos?${reposGone(userId, repos)}`, { method: 'DELETE', headers: { prefer: 'return=minimal' } })
+  }
+  return 'synced'
+}
+
+/**
+ * The roster name, word for word and in order, inside a page's text. At least two words of two or more letters, so an
+ * initial or a single common word never counts. Used to confirm an NPTEL certificate without a person.
+ */
+export function nameOnPage(name: string, html: string) {
+  const words = (s: string) => s.toLowerCase().normalize('NFKD').replace(/[^a-z\s]/g, ' ').split(/\s+/).filter(Boolean)
+  const want = words(name)
+  if (want.length < 2 || want.some((w) => w.length < 2)) return false
+  const text = ` ${words(html.replace(/<script[\s\S]*?<\/script>|<style[\s\S]*?<\/style>/gi, ' ').replace(/<[^>]+>/g, ' ')).join(' ')} `
+  return text.includes(` ${want.join(' ')} `)
+}
+
 /**
  * NPTEL: the certificate ID (printed on the certificate, e.g. NPTEL24EE42S12345678) is looked up on nptel.ac.in, and its
- * discipline code (EE, ME, CE, CS, CH, ...) must fit the skill it is claimed for. The lookup shows a certificate exists,
- * not whose it is, so it counts only after the placement cell confirms it, and one certificate can be on one student.
+ * discipline code (EE, ME, CE, CS, CH, ...) must fit the skill it is claimed for. When NPTEL's page for that ID shows the
+ * student's roster name, the certificate is confirmed at once (verified_by 'platform'). Otherwise the lookup shows only
+ * that a certificate exists, so it waits for the placement cell. One certificate can be on one student.
  */
 async function nptelCredential(token: string, profileId: string, ref: string, skill: string) {
   const id = ref.trim().toUpperCase()
@@ -343,11 +412,13 @@ async function nptelCredential(token: string, profileId: string, ref: string, sk
   const body = pdf ? '' : (await res.text()).slice(0, 200_000)
   if (/dont have a Certificate|don't have a certificate|not found/i.test(body)) throw new HttpError(404, 'NPTEL has no certificate with that ID.')
   const title = (body.match(/<title>([^<]{3,200})<\/title>/i)?.[1] ?? '').replace(/NPTEL Certificate/i, '').trim()
+  const confirmed = !pdf && nameOnPage(await rosterName(profileId), body)
   await insertVerified(token, profileId, 'credentials', {
-    kind: 'nptel', ref: id, skill, title: title.slice(0, 200), status: 'pending', verified_by: null,
-    data: { year: 2000 + Number(m[1]), discipline, course: Number(m[3]), source_check: pdf ? 'certificate_found' : 'page_found' },
+    kind: 'nptel', ref: id, skill, title: title.slice(0, 200),
+    status: confirmed ? 'verified' : 'pending', verified_by: confirmed ? 'platform' : null, reviewed_at: confirmed ? new Date().toISOString() : null,
+    data: { year: 2000 + Number(m[1]), discipline, course: Number(m[3]), source_check: confirmed ? 'name_matched' : pdf ? 'certificate_found' : 'page_found' },
   }, 'user_id,kind,ref')
-  return { ok: true, discipline, status: 'pending' }
+  return { ok: true, discipline, status: confirmed ? 'verified' : 'pending' }
 }
 
 /**
@@ -384,7 +455,6 @@ async function gateCredential(token: string, profile: Record<string, any>, b: Re
   }, 'user_id,kind,ref')
   return { ok: true, status: 'pending' }
 }
-type Platform = keyof typeof fetchers
 
 export default handle(async (req) => {
   if (req.method !== 'POST') throw new HttpError(405, 'Method not allowed')
@@ -429,36 +499,18 @@ export default handle(async (req) => {
     throw new HttpError(429, 'Synced a moment ago. You can sync this account again in a few minutes.')
 
   const fetched = p === 'credly' ? await credly(handleName, await rosterName(profile.id)) : await fetchers[p](handleName)
-  const { all_repos, top_repos, proof, ...stats } = fetched as typeof fetched & { all_repos?: unknown[]; top_repos?: unknown[]; proof?: string }
-  void top_repos
-  const s = stats as Record<string, any>
+  const { stats: s, repos, proof } = split(fetched)
   // Ownership: the code is on the public profile now, or was when this same handle was proven.
   const code = p === 'credly' ? null : await proofCode(profile.id, p, s.username ?? handleName)
-  const proven = wasProven || (p === 'credly' ? s.name_matched === true : !!code && String(proof ?? '').includes(code))
+  const proven = wasProven || (p === 'credly' ? s.name_matched === true : !!code && proof.includes(code))
   s.ownership = proven ? { proven: true, at: wasProven ? last?.stats?.ownership?.at ?? now() : now() } : { proven: false }
   // Written by the server only: these numbers are what "verified" skill levels and recruiters rely on.
-  await insertVerified(
-    token,
-    profile.id,
-    'coding_profiles',
-    {
-      platform: p,
-      username: s.username,
-      solved: p === 'github' ? s.original_repos : s.solved ?? null,
-      rating: p === 'leetcode' ? s.contest_rating : p === 'github' ? null : s.rating ?? null,
-      max_rating: s.max_rating ?? null,
-      stats,
-      synced_at: s.synced_at,
-    },
-    'user_id,platform',
-  )
+  await insertVerified(token, profile.id, 'coding_profiles', codingRow(p, s), 'user_id,platform')
   if (p === 'github') {
     // Upsert first, then remove only the repositories that are gone, so a failure part-way never leaves the student with none.
-    const repos = (all_repos ?? []) as { name: string }[]
     if (repos.length) await insertVerified(token, profile.id, 'github_repos', repos, 'user_id,name')
-    const keep = repos.map((r) => `"${String(r.name).replace(/["\\]/g, '')}"`).join(',')
-    await deleteRows(token, 'github_repos', `user_id=eq.${profile.id}${keep ? `&name=not.in.(${encodeURIComponent(keep)})` : ''}`)
+    await deleteRows(token, 'github_repos', reposGone(profile.id, repos))
   }
   if (PROFILE_COLUMN.has(p)) await saveProfile(token, profile.id, { [`${p}_username`]: s.username })
-  return json({ ok: true, stats, proven, ...(proven || !code ? {} : { code, where: PROOF_WHERE[p] }) })
+  return json({ ok: true, stats: s, proven, ...(proven || !code ? {} : { code, where: PROOF_WHERE[p] }) })
 })

@@ -62,6 +62,9 @@ export type CatalogOverride = {
   source_url: string
   last_checked: string | null
   updated_at?: string
+  /** The company page that links to the job board, when api/automation found it. */
+  ats_found_on?: string | null
+  ats_checked_at?: string | null
 }
 
 export type Company = CompanyBase & {

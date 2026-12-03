@@ -25,6 +25,9 @@ jobs:
       BACKUP_PASSPHRASE: ${{ secrets.BACKUP_PASSPHRASE }}
       BACKUP_S3_BUCKET: ${{ vars.BACKUP_S3_BUCKET }}
       BACKUP_S3_ENDPOINT: ${{ vars.BACKUP_S3_ENDPOINT }}
+      # Stored files (resumes, photos, scorecards): the project URL and the server key, from the same environment.
+      SUPABASE_URL: ${{ vars.SUPABASE_URL }}
+      SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SECRET_KEY }}
     steps:
       - name: Secrets are set
         run: |
@@ -33,13 +36,25 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
       - uses: supabase/setup-cli@689adcfb80d947100a1eab127289b97d1fb07b13 # v3.2.0
         with:
           version: 3.1.0
       - name: Dump and encrypt
         run: bash scripts/backup-db.sh "$RUNNER_TEMP/backup"
       - name: Restore into a throwaway database
-        run: bash scripts/restore-check.sh "$(ls "$RUNNER_TEMP"/backup/*.tar.gz.gpg)"
+        run: bash scripts/restore-check.sh "$(ls "$RUNNER_TEMP"/backup/placementiq-db-*.tar.gz.gpg)"
+      - name: Copy stored files (resumes, photos, scorecards)
+        run: |
+          if [ -z "$SUPABASE_URL" ] || [ -z "$SUPABASE_SECRET_KEY" ]; then
+            echo "::warning::Stored files were not backed up: set the SUPABASE_URL variable and the SUPABASE_SECRET_KEY secret (testing/BACKUPS.md)."
+            exit 0
+          fi
+          node scripts/backup-files.mjs "$RUNNER_TEMP/backup"
+          # The copy must open with the passphrase and hold its manifest, or it is not a backup.
+          gpg --batch --quiet --pinentry-mode loopback --passphrase-fd 3 -d "$(ls "$RUNNER_TEMP"/backup/placementiq-files-*.tar.gz.gpg)" 3<<<"$BACKUP_PASSPHRASE" | tar -tzf - | grep -qx './manifest.json'
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: database-backup-${{ github.run_id }}

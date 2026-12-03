@@ -7,6 +7,7 @@ on:
 
 permissions:
   contents: read
+  issues: write
 
 jobs:
   smoke:
@@ -22,3 +23,13 @@ jobs:
           node-version: 22
       - name: Smoke-test production
         run: node scripts/smoke-live.mjs https://placementiq-os.vercel.app
+      - name: Tell someone when production drifts
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          note="A production check failed after a deploy (security headers, exposed files, sign-up, access rules or the database): $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          gh label create production-check --repo "$GITHUB_REPOSITORY" --color B42318 2>/dev/null || true
+          open=$(gh issue list --repo "$GITHUB_REPOSITORY" --label production-check --state open --json number -q '.[0].number')
+          if [ -n "$open" ]; then gh issue comment "$open" --repo "$GITHUB_REPOSITORY" --body "$note"
+          else gh issue create --repo "$GITHUB_REPOSITORY" --label production-check --title "Production check failed" --body "$note"; fi

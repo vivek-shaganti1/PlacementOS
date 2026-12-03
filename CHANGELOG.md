@@ -5,6 +5,22 @@ Semantic versioning; see `docs/ENGINEERING.md` for how releases are made.
 ## Unreleased
 
 ### Added
+- **Automation: work that waited for a person or a visit now runs on its own** (migration
+  `20261203000000_automation.sql`, `docs/AUTOMATION.md`).
+  - Proven GitHub, LeetCode, Codeforces, CodeChef, Credly, Hugging Face and CTFtime accounts are re-synced once a day, so
+    scores and rankings stay current. A renamed account is left as it was and retried after six hours.
+  - Every student gets a daily progress snapshot, even on days they do not open the app (the same row the app writes).
+  - Drives close when their deadline passes, and eligible students who have not applied are reminded two days before,
+    once per drive, unless they turned off drive announcements.
+  - The company catalogue finds each company's Greenhouse, Lever or Ashby board from links on the company's own site, so
+    live openings appear without anyone typing them in. Nothing is guessed from a name.
+  - Research facts quoted from a company's own site, and NPTEL certificates whose NPTEL page shows the roster name, are
+    approved on the spot. Everything else still waits for a person, and every automatic approval is in the audit log.
+  - After a merge, new migrations are applied to production by `migrate.yml`, after a backup.
+  - The nightly backup also copies stored files (resumes, photos, scorecards), encrypted.
+  - The post-deploy check also looks for exposed files, source maps, cross-site API access and the workers' keys, and
+    opens an issue when something fails.
+
 - **Live company research.** Students ask in plain words; a background worker finds the companies, reads their own pages
   and public job boards (robots.txt obeyed, nothing behind a login, never LinkedIn, Naukri, Glassdoor or similar), keeps only
   facts it can quote word for word, and shows them within minutes as "Not verified yet". Platform admins approve them in
@@ -79,6 +95,8 @@ Semantic versioning; see `docs/ENGINEERING.md` for how releases are made.
 - The CSV export opens correctly in Excel.
 
 ### Fixed
+- Three pages (Activity log, Companies, Enquiries) showed "Page not found" as the browser tab title.
+- Research review: switching tabs could briefly show the previous tab's facts under the new tab's buttons.
 - **Branch names:** "AI & Data Science" was read as Data Science, and "Electronics & Computer Engineering" as CSE, so its
   students started on the software track instead of embedded. Fixed in the app and in the database's drive rule.
 - **Landing claims that were not true or not checkable** are gone: "parsed in your browser" (it is on the server), a

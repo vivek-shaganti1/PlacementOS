@@ -104,7 +104,9 @@ app uses. Branch patterns are copied into `private.branch_codes` in SQL; `script
 
 ## Process
 Branching, required CI checks, migrations (and the production ledger), releases, rollback and scheduled jobs are in
-`docs/ENGINEERING.md`. Follow it for every change: branch → PR → CI → apply migration in production → merge → post-deploy check.
+`docs/ENGINEERING.md`. Follow it for every change: branch → PR → CI → merge → migrations applied by `migrate.yml` (after
+20261203 is in production; before that, by hand) → post-deploy check. Migrations must work with the code before them.
+Scheduled work (proof sync, snapshots, drives, job boards, automatic approvals) is described in `docs/AUTOMATION.md`.
 
 ## Before finishing any change
 1. `npm run build` passes.

@@ -229,6 +229,14 @@ export function checkFinding(f: { value: string; quote: string }, page: string):
   const q = new Set(words(f.quote))
   return v.filter((w) => q.has(w)).length / v.length >= 0.6
 }
+/**
+ * A finding a person need not review: quoted from the company's own site (so checkFinding has already matched the quote
+ * on that page word for word and every number in the fact against the quote) and long enough to say something. Job
+ * boards, Adzuna and short headings still wait for a platform admin.
+ */
+export function autoApprove(f: { source_kind: string; quote: string }): boolean {
+  return f.source_kind === 'official' && norm(f.quote).length >= 20
+}
 const STOP = new Set(['with', 'that', 'this', 'from', 'they', 'their', 'have', 'will', 'your', 'which', 'into', 'more', 'than', 'also', 'such', 'other', 'about', 'should', 'must', 'candidates', 'students', 'company'])
 
 /* ---------------------------------------------------------------- finding companies */
@@ -365,4 +373,46 @@ export async function db(path: string, init: RequestInit = {}) {
     throw new Error(`database ${res.status}`)
   }
   return res
+}
+
+/* ---------------------------------------------------------------- job boards for the company catalogue */
+
+/** The public API of a job board (the same ones api/openings reads). */
+export const boardApi = (ats: 'greenhouse' | 'lever' | 'ashby', board: string) =>
+  ats === 'greenhouse' ? `https://boards-api.greenhouse.io/v1/boards/${encodeURIComponent(board)}/jobs`
+  : ats === 'lever' ? `https://api.lever.co/v0/postings/${encodeURIComponent(board)}?mode=json`
+  : `https://api.ashbyhq.com/posting-api/job-board/${encodeURIComponent(board)}`
+
+/**
+ * Finds a company's public job board from its own website: the front page, /careers and the careers./jobs. subdomains,
+ * then one careers page they link to. A board counts only when the company's own page links to it and the board's
+ * public API answers with a list of jobs, so a board is never guessed from the name. Returns null when there is none
+ * (or the site may not be read); `foundOn` is the company page that links to it.
+ */
+export async function discoverBoard(website: string, robots: Map<string, string>): Promise<{ ats: 'greenhouse' | 'lever' | 'ashby'; board: string; foundOn: string } | null> {
+  const site = safeUrl(website)
+  if (!site) return null
+  const root = siteOf(site.hostname)
+  const own = (url: string) => sourceKind(url, [site.origin + '/']) === 'official'
+  const first = [site.origin + '/', new URL('/careers', site).href, `https://careers.${root}/`, `https://jobs.${root}/`]
+  const pages = (await Promise.all(first.map((u) => readPage(u, robots)))).filter((p): p is Page => !!p && own(p.url))
+  const found = (ps: Page[]) => {
+    for (const p of ps) for (const l of p.links) {
+      const b = boardFromLink(l)
+      if (b) return { ...b, foundOn: p.url }
+    }
+    return null
+  }
+  let hit = found(pages)
+  if (!hit) {
+    const careers = pages.flatMap((p) => p.links).find((l) => own(l) && /career|jobs?\b|join[-_ ]?us|work[-_ ]?with[-_ ]?us/i.test(new URL(l).pathname) && !pages.some((p) => p.url === l))
+    const p = careers ? await readPage(careers, robots) : null
+    if (p && own(p.url)) hit = found([p])
+  }
+  if (!hit) return null
+  const res = await fetch(boardApi(hit.ats, hit.board), { signal: timeout(8_000), headers: { 'user-agent': AGENT, accept: 'application/json' } }).catch(() => null)
+  if (!res?.ok) return null
+  const data = (await res.json().catch(() => null)) as { jobs?: unknown } | unknown[] | null
+  const listed = Array.isArray(data) ? true : Array.isArray((data as { jobs?: unknown } | null)?.jobs)
+  return listed ? hit : null
 }

@@ -34,7 +34,17 @@ await check('security headers', async () => {
   must(r.headers.get('x-frame-options') === 'DENY', 'X-Frame-Options')
   must(r.headers.get('x-content-type-options') === 'nosniff', 'nosniff')
   must(/max-age=\d{7,}/.test(r.headers.get('strict-transport-security') ?? ''), 'HSTS')
+  must(/camera=\(\)/.test(r.headers.get('permissions-policy') ?? ''), 'Permissions-Policy')
+  must(!!r.headers.get('referrer-policy'), 'Referrer-Policy')
 })
+
+// Files that must never be served: settings with keys, the repository, source and build configuration.
+for (const path of ['/.env', '/.env.local', '/.env.production', '/.git/config', '/.git/HEAD', '/package.json', '/vite.config.ts', '/src/main.tsx', '/api/_lib.ts', '/.vercel/project.json', '/supabase/migrations/']) {
+  await check(`${path} is not served`, async () => {
+    const r = await get(path)
+    must(r.status === 404 || r.status === 403, `status ${r.status}`)
+  })
+}
 await check('fonts are served by the site itself', async () => must(!/fonts\.(googleapis|gstatic)\.com/.test(html), 'page links to Google Fonts'))
 
 await check('API health reaches the database', async () => {
@@ -71,6 +81,19 @@ for (const route of ['admin', 'resume', 'account', 'password', 'connect', 'chat'
     must(r.status === 401, `status ${r.status}`)
   })
 }
+
+// The scheduled workers answer only to the database's shared secret.
+for (const route of ['research-worker', 'automation']) {
+  await check(`/api/${route} refuses callers without the worker key`, async () => {
+    const r = await get(`/api/${route}`, { method: 'POST', headers: { 'x-worker-key': 'smoke-test-wrong-key' } })
+    must(r.status === 403, `status ${r.status}`)
+  })
+}
+await check('the API does not answer other websites', async () => {
+  const r = await get('/api/chat', { method: 'OPTIONS', headers: { origin: 'https://example.com', 'access-control-request-method': 'POST' } })
+  must(!r.headers.get('access-control-allow-origin'), `allows ${r.headers.get('access-control-allow-origin')}`)
+})
+if (entry) await check('no source maps are published', async () => must((await get(`${entry}.map`)).status !== 200, 'source map served'))
 
 await check('/api/contact validates before storing', async () => {
   const r = await get('/api/contact', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' })

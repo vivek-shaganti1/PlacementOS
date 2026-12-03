@@ -240,7 +240,7 @@ test('SEC-09 a missing roster name fails closed', async () => {
   reply = credlyReply(null, 'Anyone')
   assert.equal((await connect(post({ platform: 'credly', username: 'c' }, jwt({ sub: uid })))).status, 422)
 })
-test('SEC-08 an NPTEL lookup is never self-verifying', async () => {
+test('SEC-08 an NPTEL lookup without the roster name on the page stays pending', async () => {
   reply = (c) => {
     if (c.url.includes('rest/v1/profiles?')) return ok([student])
     if (c.url.includes('connect_attempt')) return ok(true)
@@ -681,6 +681,7 @@ test('RESEARCH a request is understood, companies found, pages read politely, an
   assert.deepEqual(saved.map((f) => f.kind).sort(), ['eligibility', 'process', 'role'], 'the fact not on the page was dropped')
   for (const f of saved) assert.match(f.source_url, /^https:\/\/www\.acme\.com\//)
   assert.ok(saved.every((f) => f.quote.length <= 300 && f.source_kind === 'official'))
+  assert.ok(saved.every((f) => f.review === 'approved' && f.auto_approved === true), 'official, quoted facts approve themselves')
   const last = calls.filter((c) => c.url.includes('research_requests?id=eq.r1')).at(-1)!.body
   assert.equal(last.status, 'done')
   assert.ok(calls.some((c) => c.url.includes('rest/v1/notifications') && c.body.link === '/research?id=r1'), 'the student is notified')
@@ -1195,6 +1196,152 @@ test('OPENINGS a person is limited to 20 off-campus searches in 10 minutes', asy
   const codes: number[] = []
   for (let i = 0; i < 21; i++) codes.push((await openings(get(`q=role number ${i}`, t))).status)
   assert.deepEqual([codes[19], codes[20]], [200, 429])
+})
+
+/* ---------------------------------------------------------------- automation */
+const { default: automation } = await import('../api/automation')
+const { nameOnPage } = await import('../api/connect')
+const { snapshotRow } = await import('../src/lib/snapshot')
+const worker = (key = 'test-worker-secret', method = 'POST') => automation(new Request('https://app.test/api/automation', { method, headers: { 'x-worker-key': key } }))
+const html = (body: string) => new Response(body, { status: 200, headers: { 'content-type': 'text/html; charset=utf-8' } })
+
+test('AUTO the worker refuses anyone without its secret, and plain GETs', async () => {
+  calls = []
+  assert.equal((await worker('wrong')).status, 403)
+  assert.equal((await worker('')).status, 403)
+  assert.equal((await worker('test-worker-secret', 'GET')).status, 405)
+  assert.equal(calls.length, 0)
+})
+
+test('AUTO the roster name must be on the certificate page as one phrase', () => {
+  assert.ok(nameOnPage('Asha Rao', '<p>This is to certify that</p><h2>ASHA  RAO</h2><p>completed Data Structures</p>'))
+  assert.ok(!nameOnPage('Asha Rao', '<p>Asha Kumar</p><p>Prof. V. Rao</p>'), 'the words apart do not count')
+  assert.ok(!nameOnPage('Asha', '<p>Asha</p>'), 'one word is not enough')
+  assert.ok(!nameOnPage('A Rao', '<p>A Rao</p>'), 'an initial is not enough')
+  assert.ok(!nameOnPage('Asha Rao', '<script>var n="Asha Rao"</script><p>Someone else</p>'), 'script text is not the page')
+  assert.ok(!nameOnPage('', '<p>anything</p>'))
+})
+
+test('AUTO an NPTEL certificate whose page shows the roster name is confirmed and logged as the platform', async () => {
+  reply = (c) => {
+    if (c.url.includes('rest/v1/profiles?')) return ok([student])
+    if (c.url.includes('connect_attempt')) return ok(true)
+    if (c.url.includes('org_students?user_id')) return ok([{ full_name: 'Asha Rao' }])
+    if (c.url.includes('nptel.ac.in')) return html('<title>NPTEL Certificate Data Structures</title><body><p>This certificate is awarded to</p><b>ASHA RAO</b></body>')
+    return undefined
+  }
+  calls = []
+  const res = await connect(post({ credential: 'nptel', ref: 'NPTEL24CS42S12345678', skill: 'Data Structures & Algorithms' }, jwt({ sub: uid })))
+  assert.equal((await res.json()).status, 'verified')
+  const row = calls.find((c) => c.url.includes('credentials') && c.method === 'POST')!
+  assert.equal(row.body.status, 'verified')
+  assert.equal(row.body.verified_by, 'platform')
+  assert.equal(row.body.data.source_check, 'name_matched')
+  assert.equal(row.headers.apikey, 'test-secret', 'written with the server key, never the student\'s')
+})
+
+test('AUTO a different name on the certificate page leaves it for the placement cell', async () => {
+  reply = (c) => {
+    if (c.url.includes('rest/v1/profiles?')) return ok([student])
+    if (c.url.includes('connect_attempt')) return ok(true)
+    if (c.url.includes('org_students?user_id')) return ok([{ full_name: 'Asha Rao' }])
+    if (c.url.includes('nptel.ac.in')) return html('<body><p>This certificate is awarded to</p><b>RAVI KUMAR</b></body>')
+    return undefined
+  }
+  calls = []
+  await connect(post({ credential: 'nptel', ref: 'NPTEL24CS42S12345679', skill: 'Data Structures & Algorithms' }, jwt({ sub: uid })))
+  const row = calls.find((c) => c.url.includes('credentials') && c.method === 'POST')!.body
+  assert.equal(row.status, 'pending')
+  assert.equal(row.verified_by, null)
+})
+
+test('AUTO only official, quoted facts of some length approve themselves', () => {
+  assert.ok(R.autoApprove({ source_kind: 'official', quote: 'Eligibility: minimum CGPA of 7.0 and no active backlogs' }))
+  assert.ok(!R.autoApprove({ source_kind: 'official', quote: 'Early Careers' }), 'a heading says too little')
+  assert.ok(!R.autoApprove({ source_kind: 'job_board', quote: 'Graduate Engineer, Bengaluru, India, full time' }))
+  assert.ok(!R.autoApprove({ source_kind: 'adzuna', quote: 'Graduate Engineer: 6 LPA (as listed on Adzuna)' }))
+})
+
+test('AUTO a proven account is re-synced with its proof kept; a renamed one is marked and left alone', async () => {
+  const gh = (login: string) => (c: Call) => {
+    if (c.url.includes('rest/v1/coding_profiles?select=')) return ok([{ user_id: uid, platform: 'github', username: 'asha-dev', stats: { username: 'asha-dev', ownership: { proven: true, at: '2026-11-01T00:00:00Z' } } }])
+    if (c.url.startsWith('https://api.github.com/users/asha-dev/repos')) return ok([{ name: 'compiler', fork: false, language: 'C', stargazers_count: 3, pushed_at: '2026-11-30T00:00:00Z', html_url: 'https://github.com/asha-dev/compiler', topics: [] }])
+    if (c.url.startsWith('https://api.github.com/users/asha-dev')) return ok({ login, public_repos: 1, followers: 2, bio: '', name: 'Asha Rao' })
+    if (c.url.includes('rpc/automation_snapshot_due')) return ok([])
+    if (c.url.includes('company_catalog')) return ok([])
+    return undefined
+  }
+  reply = gh('asha-dev')
+  calls = []
+  const out = await (await worker()).text()
+  assert.match(out, /"synced":1/)
+  const due = calls.find((c) => c.url.includes('rest/v1/coding_profiles?select='))!.url
+  assert.match(decodeURIComponent(due), /stats->ownership->>proven=eq\.true/, 'only proven accounts')
+  const saved = calls.find((c) => c.url.includes('rest/v1/coding_profiles?on_conflict') && c.method === 'POST')!
+  assert.equal(saved.body.stats.ownership.proven, true)
+  assert.equal(saved.body.stats.ownership.at, '2026-11-01T00:00:00Z', 'proof date kept')
+  assert.equal(saved.body.refresh_failed_at, null)
+  assert.equal(saved.headers.apikey, 'test-secret')
+  assert.ok(calls.some((c) => c.url.includes('github_repos?on_conflict') && c.body[0].name === 'compiler'))
+  // Upsert before delete, so a failure never leaves the student with no repositories.
+  const up = calls.findIndex((c) => c.url.includes('github_repos?on_conflict'))
+  const del = calls.findIndex((c) => c.url.includes('github_repos?user_id') && c.method === 'DELETE')
+  assert.ok(up >= 0 && del > up)
+
+  reply = gh('someone-else')
+  calls = []
+  assert.match(await (await worker()).text(), /"sync_failed":1/)
+  assert.ok(!calls.some((c) => c.url.includes('coding_profiles?on_conflict')), 'nothing overwritten')
+  assert.ok(calls.some((c) => c.url.includes('coding_profiles?user_id') && c.method === 'PATCH' && c.body.refresh_failed_at), 'marked, so it is not retried every ten minutes')
+})
+
+test('AUTO a job board is filled in only when the company\'s own page links to it and the board answers', async () => {
+  const site = (careers: string, boardOk = true) => (c: Call) => {
+    if (c.url.includes('rest/v1/company_catalog?select=id,name,careers_url')) return ok([{ id: 'acme', name: 'Acme', careers_url: 'https://www.acme.com/careers', source_url: '' }])
+    if (c.url.endsWith('/robots.txt')) return new Response('', { status: 404 })
+    if (c.url === 'https://www.acme.com/careers') return html(careers)
+    if (c.url.startsWith('https://boards-api.greenhouse.io/v1/boards/acme/jobs')) return boardOk ? ok({ jobs: [] }) : new Response('', { status: 404 })
+    if (c.url.includes('acme.com')) return new Response('', { status: 404, headers: { 'content-type': 'text/html' } })
+    if (c.url.includes('coding_profiles?select=')) return ok([])
+    if (c.url.includes('rpc/automation_snapshot_due')) return ok([])
+    if (c.url.includes('company_catalog?select=id,name,about')) return ok([])
+    return undefined
+  }
+  const patched = () => calls.find((c) => c.url.includes('company_catalog?id=eq.acme') && c.method === 'PATCH')!.body
+  reply = site('<a href="https://boards.greenhouse.io/acme">Open roles</a>')
+  calls = []
+  assert.match(await (await worker()).text(), /"boards":1/)
+  assert.deepEqual({ ats: patched().ats, board: patched().ats_board, on: patched().ats_found_on }, { ats: 'greenhouse', board: 'acme', on: 'https://www.acme.com/careers' })
+
+  reply = site('<a href="https://boards.greenhouse.io/acme">Open roles</a>', false)
+  calls = []
+  await (await worker()).text()
+  assert.equal(patched().ats, undefined, 'a board whose API does not answer is not saved')
+  assert.ok(patched().ats_checked_at)
+
+  reply = site('<p>No links here</p>')
+  calls = []
+  await (await worker()).text()
+  assert.deepEqual(Object.keys(patched()), ['ats_checked_at'], 'nothing is guessed from the name')
+  assert.ok(!calls.some((c) => c.url.includes('greenhouse') || c.url.includes('lever') || c.url.includes('ashby')))
+})
+
+test('AUTO students who did not open the app still get today\'s snapshot, the same row the app would write', async () => {
+  const base = { id: uid, org_id: org, branch: 'CSE', tracks: ['software'], cgpa: 8.2, backlogs: 0, class_x: 90, class_xii: 88 }
+  let asked = 0
+  reply = (c) => {
+    if (c.url.includes('rpc/automation_snapshot_due')) return ok(asked++ ? [] : [uid])
+    if (c.url.includes('rest/v1/profiles?select=*')) return ok([base])
+    if (c.url.includes('rest/v1/user_skills')) return ok([{ user_id: uid, skill: 'Data Structures & Algorithms', level: 70 }])
+    if (c.url.includes('rest/v1/')) return ok([])
+    return undefined
+  }
+  calls = []
+  assert.match(await (await worker()).text(), /"snapshots":1/)
+  const row = calls.find((c) => c.url.includes('progress_snapshots?on_conflict=user_id,day'))!.body[0]
+  const { assembleProfile } = await import('../src/lib/profileShape')
+  const empty = { user_skills: [{ skill: 'Data Structures & Algorithms', level: 70 }], projects: [], internships: [], certifications: [], achievements: [], mock_feedback: [], coding_profiles: [], github_repos: [], resume_analyses: [], jd_matches: [] }
+  assert.deepEqual(row, snapshotRow(uid, { ...assembleProfile(base, empty as never), credentials: [] } as never))
 })
 
 for (const [name, fn] of tests) {

@@ -1,4 +1,4 @@
-# Database backups
+# Database and file backups
 
 The Supabase project is on the Free plan, which keeps no backups you can restore. The workflow
 `.github/workflows/backup.yml` makes one every night at 03:00 IST:
@@ -7,15 +7,18 @@ The Supabase project is on the Free plan, which keeps no backups you can restore
 2. Checks that the dump contains logins (`auth.users`) and the main tables, so a partial dump fails instead of passing.
 3. Encrypts it with AES-256 under a passphrase only you hold, then writes a SHA-256 checksum.
 4. Restores it into a throwaway database on the runner and counts rows. The run fails if the restore fails.
-5. Keeps the encrypted file as a run artifact for 30 days, which gives 30 daily restore points.
+5. Copies every stored file (resumes, profile photos, GATE scorecards) out of Supabase Storage with
+   `scripts/backup-files.mjs`, encrypts the copy the same way, and checks it opens with the passphrase.
+6. Keeps both encrypted files as a run artifact for 30 days, which gives 30 daily restore points.
+
+The same environment and secrets let `.github/workflows/migrate.yml` apply new migrations after a merge, with a
+backup taken just before (`docs/ENGINEERING.md`).
 
 The repository is public, so anyone signed in to GitHub can download the artifact. It is useless to them without
 the passphrase. The readable dump only exists in a temporary folder on the runner and is deleted when the job ends.
 
 ## What is not covered
 
-- **Storage files** (resume PDFs, profile photos). The text pulled out of each resume is in the database and is
-  backed up, so rankings and analyses survive. The original files would need re-uploading.
 - **Anything older than 30 days.** Download a backup now and then and keep it with your other important files.
 - **Since the last run.** Up to a day of changes can be lost. Supabase Pro adds daily backups it manages itself, and
   point-in-time recovery is a paid add-on on top of Pro.
@@ -32,6 +35,9 @@ the passphrase. The readable dump only exists in a temporary folder on the runne
      read these secrets.
    - Add the secret `SUPABASE_DB_URL` (from step 2).
    - Add the secret `BACKUP_PASSPHRASE` (from step 1).
+   - For stored files, add the secret `SUPABASE_SECRET_KEY` (Supabase → Project Settings → API Keys → a secret key)
+     and the variable `SUPABASE_URL` (`https://<ref>.supabase.co`). Without them the database is still backed up and
+     the run notes that files were skipped.
 4. **First run.** Actions → *Database backup* → **Run workflow**. It takes about 5 minutes. A green run means the
    backup was made **and** restored successfully. The summary page has the artifact.
 
@@ -60,6 +66,19 @@ psql --single-transaction --variable ON_ERROR_STOP=1 \
   --dbname '<new project Session pooler connection string>'
 rm roles.sql schema.sql data.sql                           # they hold student records and password hashes
 ```
+
+To restore stored files, decrypt the files backup and upload each folder back to its bucket (the folder names are the
+bucket names; `manifest.json` lists how many files each had):
+
+```bash
+gpg -d placementiq-files-<time>.tar.gz.gpg | tar -xzf -   # writes resumes/, avatars/ and manifest.json
+supabase link --project-ref <new project ref>
+supabase storage cp -r resumes ss:/// --experimental --remote  # each folder lands in the bucket of the same name
+supabase storage cp -r avatars ss:/// --experimental --remote
+rm -rf resumes avatars                                     # they hold students' resumes
+```
+
+(Tested 2026-12-03 on a local stack: a resume backed up, deleted, and restored byte for byte.)
 
 Then point Vercel's `VITE_SUPABASE_URL`, `VITE_SUPABASE_PUBLISHABLE_KEY` and the
 server's secret key at the new project. Copy the Auth settings across by hand: redirect URLs, SMTP, sign-up off.

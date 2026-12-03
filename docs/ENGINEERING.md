@@ -36,8 +36,10 @@ Previews cannot reach production: the app, the functions, the proxy and the cont
      - pgTAP access rules.
      - OWASP ZAP active scan. It fails on any High alert, and on any Medium alert not reviewed in `.zap/accepted.json`.
      - Lighthouse budgets. Accessibility, best practices, SEO and layout shift block the merge; performance warns.
-5. **Migrations go to production before the merge.** See below.
-6. **Merge.** Vercel deploys `main` to production.
+5. **Merge.** If the change adds a migration, `.github/workflows/migrate.yml` takes an encrypted backup and applies it to
+   production. At the same time Vercel deploys `main`. See below.
+6. **Watch the run.** A failed migration opens an issue labelled `migration-failed`; nothing after the failing file is
+   applied.
 7. **Post-deploy check.** `.github/workflows/post-deploy.yml` runs when Vercel reports the production deployment. It runs read-only checks:
    - Pages answer.
    - `/api/health` reaches the database.
@@ -45,8 +47,10 @@ Previews cannot reach production: the app, the functions, the proxy and the cont
    - Fonts come from the site itself.
    - Public sign-up is off.
    - Protected tables refuse anonymous reads.
+   - No settings, source or repository files are served, and there are no source maps.
+   - The API does not answer other websites, and the scheduled workers refuse callers without their key.
 
-   If it fails, roll back (see below) and fix on a branch.
+   If it fails, it opens an issue labelled `production-check`. Roll back (see below) and fix on a branch.
 
 ## Database migrations
 
@@ -57,9 +61,18 @@ Previews cannot reach production: the app, the functions, the proxy and the cont
 - Prefer additive changes. Removing a column or table needs a release in between: stop using it first, remove it later.
 - Every migration that changes access gets a pgTAP test in `supabase/tests/pgtap/`, and that test must fail without the
   migration.
-- **Applying in production**: open the Supabase SQL editor, paste the file, run it during a quiet hour, then record it in
-  the ledger below in the same pull request. CI cannot do this step, because the database password is not in CI on
-  purpose.
+- **Applying in production is automatic** from `20261203000000_automation` on. After a merge that touches
+  `supabase/migrations/`, `migrate.yml` runs `scripts/migrate-prod.sh`:
+  - it backs up the database first (kept with the run for 30 days);
+  - it applies only files that `private.schema_ledger` does not list, oldest first, and records each one;
+  - it stops without applying anything if an older file was never recorded, or if the ledger is missing.
+- The code and its migration go live within minutes of each other, in either order, so a migration must work with the
+  code before it (add first, use later, remove in a later release).
+- The workflow uses the `production-backup` environment and its secrets. To make every run wait for a person, add a
+  required reviewer to that environment in GitHub. `workflow_dispatch` runs a dry run by default.
+- **Before `20261203000000_automation` is applied**, migrations are pasted by hand: open the Supabase SQL editor, paste
+  the file, run it during a quiet hour. Apply 20261125, 20261127 and 20261203 that way, in order; 20261203 records
+  every migration so far in the ledger.
 
 ### Production ledger
 
@@ -75,6 +88,7 @@ Previews cannot reach production: the app, the functions, the proxy and the cont
 | 20261116000000_company_catalog | Verified company catalogue, drive statistics | 2026-11-15 |
 | 20261125000000_checklist_fixes | Set-based visibility, AI daily cap, consent, retention, delete guard | **Pending** |
 | 20261127000000_live_research | Live company research, two branch-name fixes | **Pending** |
+| 20261203000000_automation | Scheduled proof sync, snapshots, drive reminders and closing, job boards, automatic approvals, migration ledger | **Pending** (the last one applied by hand) |
 
 ## Releases and versions
 
@@ -101,7 +115,12 @@ Previews cannot reach production: the app, the functions, the proxy and the cont
 
 | Job | When | Where it reports |
 |---|---|---|
-| Database backup (encrypted, restore-tested) | Nightly, 03:00 IST | Actions; GitHub emails on failure |
+| Database and stored-file backup (encrypted, restore-tested) | Nightly, 03:00 IST | Issue labelled `backup-failed` |
+| `piq-automation` (pg_cron → `/api/automation`): proof re-sync, daily snapshots, job boards | Every 10 minutes | Vercel logs, event `automation` |
+| `piq-drives` (pg_cron, in the database): close past drives, deadline reminders | Daily, 08:00 IST | `audit_log` (`job.auto_closed`) |
+| `piq-research` (pg_cron → `/api/research-worker`) | Every minute while requests wait | Vercel logs |
+| `piq-retention` (pg_cron, in the database) | Daily, 03:10 IST | — |
+| Migrations after a merge | On merge | Issue labelled `migration-failed` |
 | CI on `main` | Weekly, Mondays | Catches new dependency advisories |
 | Full stack plus live Lighthouse (read-only) | Weekly, Mondays | Actions artifacts |
 | Uptime check (opens an issue) | Every 15 minutes | Issues labelled `site-down` |
